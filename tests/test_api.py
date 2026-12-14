@@ -1,0 +1,28 @@
+import os
+os.environ["DATABASE_URL"] = "sqlite:///./test_odisseu_api.db"
+from fastapi.testclient import TestClient
+from app.main import app
+
+c = TestClient(app)
+
+def test_health():
+    assert c.get("/health").json() == {"status": "ok"}
+
+def test_criar_e_obter():
+    r = c.post("/tarefas", json={"titulo": "Capturar andamentos", "tipo": "captura"})
+    assert r.status_code == 201
+    tid = r.json()["id"]
+    assert c.get(f"/tarefas/{tid}").json()["status"] == "pendente"
+
+def test_validacao():
+    assert c.post("/tarefas", json={"titulo": "x", "tipo": "captura"}).status_code == 422
+
+def test_listar_e_status():
+    r = c.post("/tarefas", json={"titulo": "Gerar relatório", "tipo": "relatorio"})
+    tid = r.json()["id"]
+    c.patch(f"/tarefas/{tid}/status", params={"status": "concluida"})
+    lista = c.get("/tarefas", params={"status": "concluida"}).json()
+    assert any(t["id"] == tid for t in lista)
+
+def test_404():
+    assert c.get("/tarefas/999999").status_code == 404
