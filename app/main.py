@@ -7,7 +7,8 @@ import os
 from datetime import datetime, timezone
 from enum import Enum
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from app import fila as fila_mod
 from pydantic import BaseModel, Field
 from sqlalchemy import DateTime, String, create_engine, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
@@ -70,10 +71,16 @@ def health():
     return {"status": "ok"}
 
 
+_redis = fila_mod.cliente()
+
+
 @app.post("/tarefas", response_model=TarefaOut, status_code=201)
-def criar(payload: TarefaIn, s: Session = Depends(db)):
+def criar(payload: TarefaIn, s: Session = Depends(db),
+          idempotency_key: str | None = Header(default=None)):
     t = Tarefa(titulo=payload.titulo, tipo=payload.tipo)
     s.add(t); s.commit(); s.refresh(t)
+    if idempotency_key:
+        fila_mod.enfileirar(_redis, t.id, idempotency_key)
     return t
 
 
