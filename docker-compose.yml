@@ -9,6 +9,10 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg2://odisseu:${POSTGRES_PASSWORD:-odisseu}@db:5432/odisseu
       REDIS_URL: redis://redis:6379/0
+      # M3.1: defina API_KEY (e APP_ENV=production) no ambiente/.env.
+      # Sem API_KEY a API sobe em modo dev, sem autenticação.
+      API_KEY: ${API_KEY:-}
+      APP_ENV: ${APP_ENV:-development}
     depends_on:
       db:
         condition: service_healthy
