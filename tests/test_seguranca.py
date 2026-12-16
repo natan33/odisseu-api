@@ -74,3 +74,31 @@ def test_rate_limit_429(monkeypatch):
     assert int(r.headers["retry-after"]) >= 1
     # Healthcheck não entra no limite.
     assert c.get("/health").status_code == 200
+
+
+def test_tipo_fora_da_allowlist_422():
+    r = c.post("/tarefas", json={"titulo": "Algo qualquer", "tipo": "invasao"})
+    assert r.status_code == 422
+
+
+def test_campo_extra_recusado_422():
+    # Mass assignment: cliente não seta status na criação.
+    r = c.post(
+        "/tarefas",
+        json={"titulo": "Capturar andamentos", "tipo": "captura", "status": "concluida"},
+    )
+    assert r.status_code == 422
+
+
+def test_titulo_so_espacos_422():
+    r = c.post("/tarefas", json={"titulo": "   ", "tipo": "captura"})
+    assert r.status_code == 422
+
+
+def test_idempotency_key_gigante_422():
+    r = c.post(
+        "/tarefas",
+        json={"titulo": "Capturar andamentos", "tipo": "captura"},
+        headers={"Idempotency-Key": "x" * 129},
+    )
+    assert r.status_code == 422

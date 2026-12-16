@@ -11,7 +11,7 @@ from enum import Enum
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
 from app import fila as fila_mod
 from app.seguranca import SegurancaMiddleware, exigir_api_key
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import DateTime, String, create_engine, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
@@ -43,9 +43,33 @@ class Tarefa(Base):
 Base.metadata.create_all(engine)
 
 
+class TipoTarefa(str, Enum):
+    """Allowlist de tipos aceitos (OWASP: validação por lista fechada).
+
+    Tipo novo = novo valor aqui, revisado em código — cliente não
+    inventa tipo arbitrário que o worker não sabe executar.
+    """
+
+    captura = "captura"
+    upload = "upload"
+    relatorio = "relatorio"
+
+
 class TarefaIn(BaseModel):
+    # extra="forbid": campo desconhecido é recusado (422), não ignorado —
+    # evita mass assignment (cliente tentando setar status/id na criação).
+    model_config = ConfigDict(extra="forbid")
+
     titulo: str = Field(min_length=3, max_length=200)
-    tipo: str = Field(min_length=2, max_length=50, examples=["captura", "upload", "relatorio"])
+    tipo: TipoTarefa
+
+    @field_validator("titulo")
+    @classmethod
+    def _titulo_sem_espacos_nas_pontas(cls, valor: str) -> str:
+        valor = valor.strip()
+        if len(valor) < 3:
+            raise ValueError("titulo precisa de ao menos 3 caracteres")
+        return valor
 
 
 class TarefaOut(BaseModel):
@@ -81,14 +105,14 @@ _redis = fila_mod.cliente()
 @app.post("/tarefas", response_model=TarefaOut, status_code=201,
           dependencies=[Depends(exigir_api_key)])
 def criar(payload: TarefaIn, resposta: Response, s: Session = Depends(db),
-          idempotency_key: str | None = Header(default=None)):
+          idempotency_key: str | None = Header(default=None, max_length=128)):
     # Chave repetida devolve a tarefa original, sem duplicar registro/fila.
     if idempotency_key:
         existente_id = fila_mod.tarefa_da_chave(_redis, idempotency_key)
         if existente_id is not None and (existente := s.get(Tarefa, existente_id)):
             resposta.status_code = 200
             return existente
-    t = Tarefa(titulo=payload.titulo, tipo=payload.tipo)
+    t = Tarefa(titulo=payload.titulo, tipo=payload.tipo.value)
     s.add(t); s.commit(); s.refresh(t)
     # Sem chave do cliente, gera uma: toda tarefa entra na fila do worker.
     fila_mod.enfileirar(_redis, t.id, idempotency_key or uuid.uuid4().hex)
