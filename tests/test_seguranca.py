@@ -1,0 +1,76 @@
+import os
+
+os.environ.setdefault("DATABASE_URL", "sqlite:///./test_odisseu_api.db")
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import app
+from app.seguranca import rate_limiter
+
+c = TestClient(app)
+CHAVE = "chave-de-teste-m31"
+
+
+@pytest.fixture(autouse=True)
+def _limpa_rate_limit():
+    rate_limiter.reset()
+    yield
+    rate_limiter.reset()
+
+
+def test_health_publico_mesmo_com_api_key(monkeypatch):
+    monkeypatch.setenv("API_KEY", CHAVE)
+    assert c.get("/health").status_code == 200
+
+
+def test_sem_chave_401(monkeypatch):
+    monkeypatch.setenv("API_KEY", CHAVE)
+    assert c.get("/tarefas").status_code == 401
+    r = c.post("/tarefas", json={"titulo": "Capturar andamentos", "tipo": "captura"})
+    assert r.status_code == 401
+
+
+def test_chave_errada_401(monkeypatch):
+    monkeypatch.setenv("API_KEY", CHAVE)
+    assert c.get("/tarefas", headers={"X-API-Key": "errada"}).status_code == 401
+
+
+def test_chave_correta_ok(monkeypatch):
+    monkeypatch.setenv("API_KEY", CHAVE)
+    r = c.post(
+        "/tarefas",
+        json={"titulo": "Capturar andamentos", "tipo": "captura"},
+        headers={"X-API-Key": CHAVE},
+    )
+    assert r.status_code == 201
+    assert c.get("/tarefas", headers={"X-API-Key": CHAVE}).status_code == 200
+
+
+def test_producao_sem_chave_fail_closed(monkeypatch):
+    monkeypatch.delenv("API_KEY", raising=False)
+    monkeypatch.setenv("APP_ENV", "production")
+    assert c.get("/tarefas").status_code == 503
+    assert c.get("/health").status_code == 200
+
+
+def test_headers_de_seguranca():
+    r = c.get("/health")
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["x-frame-options"] == "DENY"
+    assert r.headers["referrer-policy"] == "no-referrer"
+    assert r.headers["cache-control"] == "no-store"
+    assert r.headers["content-security-policy"] == "default-src 'none'"
+
+
+def test_rate_limit_429(monkeypatch):
+    monkeypatch.setenv("RATE_LIMIT_MAX", "3")
+    monkeypatch.setenv("RATE_LIMIT_WINDOW_SECONDS", "60")
+    codigos = [c.get("/tarefas").status_code for _ in range(5)]
+    assert codigos[:3] == [200, 200, 200]
+    assert codigos[3] == 429
+    r = c.get("/tarefas")
+    assert r.status_code == 429
+    assert int(r.headers["retry-after"]) >= 1
+    # Healthcheck não entra no limite.
+    assert c.get("/health").status_code == 200

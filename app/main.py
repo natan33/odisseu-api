@@ -10,6 +10,7 @@ from enum import Enum
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
 from app import fila as fila_mod
+from app.seguranca import SegurancaMiddleware, exigir_api_key
 from pydantic import BaseModel, Field
 from sqlalchemy import DateTime, String, create_engine, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
@@ -57,6 +58,8 @@ class TarefaOut(BaseModel):
 
 
 app = FastAPI(title="odisseu-api", version="0.1.0", description="API de tarefas de automação (M1+M2+M3)")
+# M3.1: rate limit por IP + headers de segurança (ver app/seguranca.py).
+app.add_middleware(SegurancaMiddleware)
 
 
 def db():
@@ -75,7 +78,8 @@ def health():
 _redis = fila_mod.cliente()
 
 
-@app.post("/tarefas", response_model=TarefaOut, status_code=201)
+@app.post("/tarefas", response_model=TarefaOut, status_code=201,
+          dependencies=[Depends(exigir_api_key)])
 def criar(payload: TarefaIn, resposta: Response, s: Session = Depends(db),
           idempotency_key: str | None = Header(default=None)):
     # Chave repetida devolve a tarefa original, sem duplicar registro/fila.
@@ -91,7 +95,8 @@ def criar(payload: TarefaIn, resposta: Response, s: Session = Depends(db),
     return t
 
 
-@app.get("/tarefas", response_model=list[TarefaOut])
+@app.get("/tarefas", response_model=list[TarefaOut],
+         dependencies=[Depends(exigir_api_key)])
 def listar(status: Status | None = None, limite: int = Query(20, ge=1, le=100),
            deslocamento: int = Query(0, ge=0), s: Session = Depends(db)):
     q = select(Tarefa).order_by(Tarefa.id.desc()).limit(limite).offset(deslocamento)
@@ -100,7 +105,8 @@ def listar(status: Status | None = None, limite: int = Query(20, ge=1, le=100),
     return list(s.scalars(q))
 
 
-@app.get("/tarefas/{tarefa_id}", response_model=TarefaOut)
+@app.get("/tarefas/{tarefa_id}", response_model=TarefaOut,
+         dependencies=[Depends(exigir_api_key)])
 def obter(tarefa_id: int, s: Session = Depends(db)):
     t = s.get(Tarefa, tarefa_id)
     if not t:
@@ -108,7 +114,8 @@ def obter(tarefa_id: int, s: Session = Depends(db)):
     return t
 
 
-@app.patch("/tarefas/{tarefa_id}/status", response_model=TarefaOut)
+@app.patch("/tarefas/{tarefa_id}/status", response_model=TarefaOut,
+           dependencies=[Depends(exigir_api_key)])
 def mudar_status(tarefa_id: int, status: Status, s: Session = Depends(db)):
     t = s.get(Tarefa, tarefa_id)
     if not t:
