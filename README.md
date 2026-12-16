@@ -6,6 +6,7 @@ API de tarefas de automação jurídica (dados fictícios) — projeto de portf�
 - **M2:** fila Redis com idempotência, retry com backoff exponencial + jitter e DLQ.
 - **M3:** worker consumindo a fila e atualizando o status no banco, Docker Compose (api + worker + PostgreSQL + Redis) e GitHub Actions rodando os testes.
 - **M3.1 (segurança):** API key (`X-API-Key`), rate limit por IP, headers de segurança, validação por allowlist e Bandit + pip-audit no CI. Detalhes e limites em [SEGURANCA.md](SEGURANCA.md).
+- **Respostas padronizadas:** envelope jurídico único para sucesso e erro, com `requisicao_id`, timestamp UTC e header `X-Request-Id` em todas as rotas da API.
 
 ## Como funciona
 
@@ -21,6 +22,65 @@ API --enfileira id da tarefa--> Redis --> worker (python -m app.worker)
 ```
 
 Chave de idempotência repetida devolve a tarefa original (HTTP 200), sem duplicar registro nem fila. Sem chave, a API gera uma e a tarefa entra na fila do mesmo jeito.
+
+## Formato das respostas
+
+Todas as respostas JSON das rotas da API (`/health` e `/tarefas`) usam o mesmo envelope. O header `X-Request-Id` repete o `meta.requisicao_id`, para correlacionar a resposta com os logs do servidor.
+
+Sucesso — `dados` é um objeto, exceto em `GET /tarefas`, onde é uma lista:
+
+```json
+{
+  "sucesso": true,
+  "dados": {
+    "id": 1,
+    "titulo": "Capturar andamentos",
+    "tipo": "captura",
+    "status": "pendente",
+    "criada_em": "2026-12-16T12:35:38Z"
+  },
+  "meta": {
+    "requisicao_id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+    "timestamp": "2026-12-16T12:35:38Z"
+  }
+}
+```
+
+Erro — `detalhes` só é preenchido em erro de validação, com campo, mensagem e tipo; o valor recusado não é ecoado:
+
+```json
+{
+  "sucesso": false,
+  "erro": {
+    "codigo": "VALIDACAO",
+    "mensagem": "Dados de entrada inválidos",
+    "detalhes": [
+      {
+        "campo": "body.tipo",
+        "mensagem": "Input should be 'captura', 'upload' or 'relatorio'",
+        "tipo": "enum"
+      }
+    ]
+  },
+  "meta": {
+    "requisicao_id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+    "timestamp": "2026-12-16T12:35:38Z"
+  }
+}
+```
+
+| HTTP | `erro.codigo` |
+|------|---------------|
+| 401 | `NAO_AUTORIZADO` |
+| 403 | `ACESSO_NEGADO` |
+| 404 | `NAO_ENCONTRADO` |
+| 405 | `METODO_NAO_PERMITIDO` |
+| 422 | `VALIDACAO` |
+| 429 | `LIMITE_EXCEDIDO` |
+| 500 | `ERRO_INTERNO` |
+| 503 | `SERVICO_INDISPONIVEL` |
+
+Erro interno (500) sempre devolve mensagem genérica, sem stack trace nem detalhe da exceção.
 
 ## Rodar com Docker Compose (M3)
 

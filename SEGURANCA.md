@@ -8,7 +8,8 @@ Security Top 10 (2023).
 
 - **Autenticação por API key** (`app/seguranca.py`): header
   `X-API-Key` exigido em todos os endpoints `/tarefas` (leitura e
-  escrita); `/health` é público e só devolve `{"status": "ok"}`.
+  escrita); `/health` é público e só devolve `dados: {"status": "ok"}`
+  no envelope padrão.
   Comparação em tempo constante com `hmac.compare_digest`. A chave vem
   da variável de ambiente `API_KEY`, nunca do código.
   - Sem `API_KEY`: modo desenvolvimento, sem autenticação, com aviso
@@ -27,6 +28,13 @@ Security Top 10 (2023).
   (`captura|upload|relatorio`), campos extras são recusados
   (`extra="forbid"`, anti mass assignment), tamanhos limitados em
   título e no header `Idempotency-Key`, paginação com teto de 100.
+- **Envelope de resposta e erros sem vazamento** (`app/respostas.py`):
+  sucesso e erro seguem o mesmo formato (`sucesso`, `dados`/`erro`,
+  `meta`), com `requisicao_id` gerado no servidor, repetido no header
+  `X-Request-Id` para correlação com logs. Erro de validação informa
+  campo/mensagem/tipo, mas **não ecoa o valor recusado**; erro interno
+  (500) devolve só mensagem genérica — stack trace e detalhe da
+  exceção ficam no log do servidor.
 - **SQL Injection**: consultas via SQLAlchemy com parâmetros ligados;
   nenhuma SQL montada com string do cliente.
 - **Idempotência**: chave repetida devolve a tarefa original sem
@@ -66,7 +74,8 @@ Security Top 10 (2023).
 4. **Rate limit no Redis** (compartilhado entre réplicas) e limite de
    corpo/timeout no Nginx.
 5. **Logs de auditoria estruturados** (quem fez o quê, quando) e
-   monitoramento de 401/429; hoje há log do worker e aviso de modo dev.
+   monitoramento de 401/429; hoje há `requisicao_id` para correlação,
+   log do worker e aviso de modo dev, mas ainda não trilha de auditoria.
 6. **Backup** do PostgreSQL e teste de restauração.
 7. **DAST** (ex.: OWASP ZAP) contra o ambiente de deploy; hoje o CI
    tem SAST (Bandit) e auditoria de dependências (pip-audit).
