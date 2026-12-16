@@ -1,6 +1,8 @@
-fastapi
-uvicorn
-pydantic
-sqlalchemy
-psycopg2-binary
-redis
+# Versões fixadas (supply chain): atualização é mudança revisada,
+# e o pip-audit no CI audita exatamente o que roda.
+fastapi==0.168.0
+uvicorn==0.57.0
+pydantic==2.14.4
+sqlalchemy==2.1.10
+psycopg2-binary==2.9.13
+redis==8.2.1

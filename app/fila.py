@@ -7,7 +7,7 @@ para a DLQ (lista separada) para investigação, sem travar a fila principal.
 """
 import json
 import os
-import random
+import secrets
 import time
 
 import redis
@@ -40,7 +40,8 @@ def enfileirar(r, tarefa_id: int, chave_idempotencia: str) -> bool:
 
 
 def backoff(tentativa: int) -> float:
-    return min(2 ** tentativa, 30) + random.uniform(0, 1)
+    # Jitter com secrets (CSPRNG): random.* é previsível (Bandit B311).
+    return min(2 ** tentativa, 30) + secrets.randbelow(1000) / 1000
 
 
 def processar_um(r, executar, dormir=time.sleep) -> str:
