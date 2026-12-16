@@ -26,7 +26,11 @@ def test_health_publico_mesmo_com_api_key(monkeypatch):
 
 def test_sem_chave_401(monkeypatch):
     monkeypatch.setenv("API_KEY", CHAVE)
-    assert c.get("/tarefas").status_code == 401
+    r = c.get("/tarefas")
+    assert r.status_code == 401
+    assert r.json()["sucesso"] is False
+    assert r.json()["erro"]["codigo"] == "NAO_AUTORIZADO"
+    assert r.json()["meta"]["requisicao_id"] == r.headers["x-request-id"]
     r = c.post("/tarefas", json={"titulo": "Capturar andamentos", "tipo": "captura"})
     assert r.status_code == 401
 
@@ -50,7 +54,9 @@ def test_chave_correta_ok(monkeypatch):
 def test_producao_sem_chave_fail_closed(monkeypatch):
     monkeypatch.delenv("API_KEY", raising=False)
     monkeypatch.setenv("APP_ENV", "production")
-    assert c.get("/tarefas").status_code == 503
+    r = c.get("/tarefas")
+    assert r.status_code == 503
+    assert r.json()["erro"]["codigo"] == "SERVICO_INDISPONIVEL"
     assert c.get("/health").status_code == 200
 
 
@@ -71,6 +77,7 @@ def test_rate_limit_429(monkeypatch):
     assert codigos[3] == 429
     r = c.get("/tarefas")
     assert r.status_code == 429
+    assert r.json()["erro"]["codigo"] == "LIMITE_EXCEDIDO"
     assert int(r.headers["retry-after"]) >= 1
     # Healthcheck não entra no limite.
     assert c.get("/health").status_code == 200
@@ -79,6 +86,8 @@ def test_rate_limit_429(monkeypatch):
 def test_tipo_fora_da_allowlist_422():
     r = c.post("/tarefas", json={"titulo": "Algo qualquer", "tipo": "invasao"})
     assert r.status_code == 422
+    assert r.json()["erro"]["codigo"] == "VALIDACAO"
+    assert r.json()["erro"]["detalhes"][0]["campo"] == "body.tipo"
 
 
 def test_campo_extra_recusado_422():

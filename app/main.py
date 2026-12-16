@@ -10,6 +10,7 @@ from enum import Enum
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
 from app import fila as fila_mod
+from app.respostas import RespostaSucesso, envelope_sucesso, registrar_handlers, respostas_erro
 from app.seguranca import SegurancaMiddleware, exigir_api_key
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import DateTime, String, create_engine, select
@@ -81,8 +82,14 @@ class TarefaOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class SaudeOut(BaseModel):
+    status: str
+
+
 app = FastAPI(title="odisseu-api", version="0.1.0", description="API de tarefas de automação (M1+M2+M3)")
-# M3.1: rate limit por IP + headers de segurança (ver app/seguranca.py).
+# Envelope jurídico único para sucesso e erro (ver app/respostas.py).
+registrar_handlers(app)
+# M3.1: request-id, rate limit por IP + headers de segurança.
 app.add_middleware(SegurancaMiddleware)
 
 
@@ -94,16 +101,25 @@ def db():
         s.close()
 
 
-@app.get("/health")
+@app.get(
+    "/health",
+    response_model=RespostaSucesso[SaudeOut],
+    responses=respostas_erro(500),
+)
 def health():
-    return {"status": "ok"}
+    return envelope_sucesso(SaudeOut(status="ok"))
 
 
 _redis = fila_mod.cliente()
 
 
-@app.post("/tarefas", response_model=TarefaOut, status_code=201,
-          dependencies=[Depends(exigir_api_key)])
+@app.post(
+    "/tarefas",
+    response_model=RespostaSucesso[TarefaOut],
+    status_code=201,
+    dependencies=[Depends(exigir_api_key)],
+    responses=respostas_erro(401, 422, 429, 500, 503),
+)
 def criar(payload: TarefaIn, resposta: Response, s: Session = Depends(db),
           idempotency_key: str | None = Header(default=None, max_length=128)):
     # Chave repetida devolve a tarefa original, sem duplicar registro/fila.
@@ -111,38 +127,52 @@ def criar(payload: TarefaIn, resposta: Response, s: Session = Depends(db),
         existente_id = fila_mod.tarefa_da_chave(_redis, idempotency_key)
         if existente_id is not None and (existente := s.get(Tarefa, existente_id)):
             resposta.status_code = 200
-            return existente
+            return envelope_sucesso(TarefaOut.model_validate(existente))
     t = Tarefa(titulo=payload.titulo, tipo=payload.tipo.value)
     s.add(t); s.commit(); s.refresh(t)
     # Sem chave do cliente, gera uma: toda tarefa entra na fila do worker.
     fila_mod.enfileirar(_redis, t.id, idempotency_key or uuid.uuid4().hex)
-    return t
+    return envelope_sucesso(TarefaOut.model_validate(t))
 
 
-@app.get("/tarefas", response_model=list[TarefaOut],
-         dependencies=[Depends(exigir_api_key)])
+@app.get(
+    "/tarefas",
+    response_model=RespostaSucesso[list[TarefaOut]],
+    dependencies=[Depends(exigir_api_key)],
+    responses=respostas_erro(401, 422, 429, 500, 503),
+)
 def listar(status: Status | None = None, limite: int = Query(20, ge=1, le=100),
            deslocamento: int = Query(0, ge=0), s: Session = Depends(db)):
     q = select(Tarefa).order_by(Tarefa.id.desc()).limit(limite).offset(deslocamento)
     if status:
         q = q.where(Tarefa.status == status.value)
-    return list(s.scalars(q))
+    return envelope_sucesso(
+        [TarefaOut.model_validate(tarefa) for tarefa in s.scalars(q)]
+    )
 
 
-@app.get("/tarefas/{tarefa_id}", response_model=TarefaOut,
-         dependencies=[Depends(exigir_api_key)])
+@app.get(
+    "/tarefas/{tarefa_id}",
+    response_model=RespostaSucesso[TarefaOut],
+    dependencies=[Depends(exigir_api_key)],
+    responses=respostas_erro(401, 404, 422, 429, 500, 503),
+)
 def obter(tarefa_id: int, s: Session = Depends(db)):
     t = s.get(Tarefa, tarefa_id)
     if not t:
         raise HTTPException(404, "tarefa não encontrada")
-    return t
+    return envelope_sucesso(TarefaOut.model_validate(t))
 
 
-@app.patch("/tarefas/{tarefa_id}/status", response_model=TarefaOut,
-           dependencies=[Depends(exigir_api_key)])
+@app.patch(
+    "/tarefas/{tarefa_id}/status",
+    response_model=RespostaSucesso[TarefaOut],
+    dependencies=[Depends(exigir_api_key)],
+    responses=respostas_erro(401, 404, 422, 429, 500, 503),
+)
 def mudar_status(tarefa_id: int, status: Status, s: Session = Depends(db)):
     t = s.get(Tarefa, tarefa_id)
     if not t:
         raise HTTPException(404, "tarefa não encontrada")
     t.status = status.value; s.commit(); s.refresh(t)
-    return t
+    return envelope_sucesso(TarefaOut.model_validate(t))

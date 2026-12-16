@@ -20,10 +20,17 @@ import logging
 import os
 import threading
 import time
+import uuid
 
 from fastapi import Header, HTTPException, Request
-from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
+
+from app.respostas import (
+    CodigoErro,
+    definir_requisicao_id,
+    resposta_erro,
+    restaurar_requisicao_id,
+)
 
 log = logging.getLogger("odisseu.seguranca")
 
@@ -98,24 +105,49 @@ _ROTAS_SEM_RATE_LIMIT = {"/health"}
 
 
 class SegurancaMiddleware(BaseHTTPMiddleware):
-    """Rate limit por IP + headers de segurança em toda resposta."""
+    """Request-id, rate limit por IP e headers de segurança.
+
+    Também é a última barreira contra erro não tratado: qualquer exceção
+    que escape dos handlers vira o envelope 500 padrão, sem stack trace
+    na resposta (o traceback completo fica só no log do servidor).
+    """
 
     async def dispatch(self, request: Request, call_next):
-        if request.url.path not in _ROTAS_SEM_RATE_LIMIT:
-            ip = request.client.host if request.client else "desconhecido"
-            permitido, retry_after = rate_limiter.permitir(ip)
-            if not permitido:
-                resposta = JSONResponse(
-                    {"detail": "limite de requisições excedido"},
-                    status_code=429,
-                    headers={"Retry-After": str(retry_after)},
+        # Id novo por requisição, gerado no servidor: não reaproveitamos
+        # X-Request-Id do cliente para evitar colisão/log injection.
+        requisicao_id = str(uuid.uuid4())
+        token = definir_requisicao_id(requisicao_id)
+        request.state.requisicao_id = requisicao_id
+        try:
+            if request.url.path not in _ROTAS_SEM_RATE_LIMIT:
+                ip = request.client.host if request.client else "desconhecido"
+                permitido, retry_after = rate_limiter.permitir(ip)
+                if not permitido:
+                    resposta = resposta_erro(
+                        429,
+                        CodigoErro.limite_excedido,
+                        "Limite de requisições excedido",
+                        headers={"Retry-After": str(retry_after)},
+                    )
+                    return self._com_headers(resposta, request.url.path, requisicao_id)
+            try:
+                resposta = await call_next(request)
+            except Exception:
+                log.exception(
+                    "erro interno nao tratado requisicao_id=%s", requisicao_id
                 )
-                return self._com_headers(resposta, request.url.path)
-        resposta = await call_next(request)
-        return self._com_headers(resposta, request.url.path)
+                resposta = resposta_erro(
+                    500,
+                    CodigoErro.erro_interno,
+                    "Erro interno do servidor",
+                )
+            return self._com_headers(resposta, request.url.path, requisicao_id)
+        finally:
+            restaurar_requisicao_id(token)
 
     @staticmethod
-    def _com_headers(resposta, path: str):
+    def _com_headers(resposta, path: str, requisicao_id: str):
+        resposta.headers["X-Request-Id"] = requisicao_id
         resposta.headers["X-Content-Type-Options"] = "nosniff"
         resposta.headers["X-Frame-Options"] = "DENY"
         resposta.headers["Referrer-Policy"] = "no-referrer"
