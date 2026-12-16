@@ -4,10 +4,11 @@ API de tarefas de automação jurídica (dados fictícios): CRUD com validação
 paginação e health check. PostgreSQL via DATABASE_URL; SQLite nos testes.
 """
 import os
+import uuid
 from datetime import datetime, timezone
 from enum import Enum
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
 from app import fila as fila_mod
 from pydantic import BaseModel, Field
 from sqlalchemy import DateTime, String, create_engine, select
@@ -55,7 +56,7 @@ class TarefaOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
-app = FastAPI(title="odisseu-api", version="0.1.0", description="API de tarefas de automação (M1)")
+app = FastAPI(title="odisseu-api", version="0.1.0", description="API de tarefas de automação (M1+M2+M3)")
 
 
 def db():
@@ -75,12 +76,18 @@ _redis = fila_mod.cliente()
 
 
 @app.post("/tarefas", response_model=TarefaOut, status_code=201)
-def criar(payload: TarefaIn, s: Session = Depends(db),
+def criar(payload: TarefaIn, resposta: Response, s: Session = Depends(db),
           idempotency_key: str | None = Header(default=None)):
+    # Chave repetida devolve a tarefa original, sem duplicar registro/fila.
+    if idempotency_key:
+        existente_id = fila_mod.tarefa_da_chave(_redis, idempotency_key)
+        if existente_id is not None and (existente := s.get(Tarefa, existente_id)):
+            resposta.status_code = 200
+            return existente
     t = Tarefa(titulo=payload.titulo, tipo=payload.tipo)
     s.add(t); s.commit(); s.refresh(t)
-    if idempotency_key:
-        fila_mod.enfileirar(_redis, t.id, idempotency_key)
+    # Sem chave do cliente, gera uma: toda tarefa entra na fila do worker.
+    fila_mod.enfileirar(_redis, t.id, idempotency_key or uuid.uuid4().hex)
     return t
 
 

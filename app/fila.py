@@ -25,6 +25,12 @@ def cliente():
     return fakeredis.FakeRedis(decode_responses=True)
 
 
+def tarefa_da_chave(r, chave_idempotencia: str) -> int | None:
+    """Id da tarefa já registrada para a chave, ou None."""
+    valor = r.get(f"odisseu:idem:{chave_idempotencia}")
+    return int(valor) if valor is not None else None
+
+
 def enfileirar(r, tarefa_id: int, chave_idempotencia: str) -> bool:
     """True se enfileirou; False se a chave já existia (duplicado)."""
     if not r.set(f"odisseu:idem:{chave_idempotencia}", tarefa_id, nx=True, ex=86400):

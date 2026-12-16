@@ -26,3 +26,12 @@ def test_listar_e_status():
 
 def test_404():
     assert c.get("/tarefas/999999").status_code == 404
+
+def test_idempotency_key_nao_duplica():
+    headers = {"Idempotency-Key": "chave-teste-m3"}
+    corpo = {"titulo": "Upload de documentos", "tipo": "upload"}
+    r1 = c.post("/tarefas", json=corpo, headers=headers)
+    r2 = c.post("/tarefas", json=corpo, headers=headers)
+    assert r1.status_code == 201
+    assert r2.status_code == 200
+    assert r2.json()["id"] == r1.json()["id"]
